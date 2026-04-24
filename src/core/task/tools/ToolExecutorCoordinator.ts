@@ -9,6 +9,8 @@ import { AskFollowupQuestionToolHandler } from "./handlers/AskFollowupQuestionTo
 import { AttemptCompletionHandler } from "./handlers/AttemptCompletionHandler"
 import { BrowserToolHandler } from "./handlers/BrowserToolHandler"
 import { CondenseHandler } from "./handlers/CondenseHandler"
+import { ContextBonsaiPruneHandler } from "./handlers/ContextBonsaiPruneHandler"
+import { ContextBonsaiRetrieveHandler } from "./handlers/ContextBonsaiRetrieveHandler"
 import { ExecuteCommandToolHandler } from "./handlers/ExecuteCommandToolHandler"
 import { GenerateExplanationToolHandler } from "./handlers/GenerateExplanationToolHandler"
 import { ListCodeDefinitionNamesToolHandler } from "./handlers/ListCodeDefinitionNamesToolHandler"
@@ -106,6 +108,8 @@ export class ToolExecutorCoordinator {
 		[ClineDefaultTool.GENERATE_EXPLANATION]: (_v: ToolValidator) => new GenerateExplanationToolHandler(),
 		[ClineDefaultTool.USE_SKILL]: (_v: ToolValidator) => new UseSkillToolHandler(),
 		[ClineDefaultTool.USE_SUBAGENTS]: (_v: ToolValidator) => new UseSubagentsToolHandler(),
+		[ClineDefaultTool.CONTEXT_BONSAI_PRUNE]: (_v: ToolValidator) => new ContextBonsaiPruneHandler(),
+		[ClineDefaultTool.CONTEXT_BONSAI_RETRIEVE]: (_v: ToolValidator) => new ContextBonsaiRetrieveHandler(),
 	}
 
 	/**

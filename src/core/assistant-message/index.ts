@@ -56,6 +56,12 @@ export const toolParamNames = [
 	"prompt_5",
 	"start_line",
 	"end_line",
+	"from_pattern",
+	"to_pattern",
+	"summary",
+	"index_terms",
+	"reason",
+	"anchor_id",
 ] as const
 
 export type ToolParamName = (typeof toolParamNames)[number]
