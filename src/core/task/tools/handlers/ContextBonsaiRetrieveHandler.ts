@@ -30,6 +30,9 @@ export class ContextBonsaiRetrieveHandler implements IToolHandler {
 			setDeletedRange: (r) => {
 				config.taskState.conversationHistoryDeletedRange = r
 			},
+			// See ContextBonsaiPruneHandler — apiRequestCount is the per-turn step
+			// counter used by the same-step retrieve guard.
+			getCurrentStep: () => config.taskState.apiRequestCount,
 		})
 
 		const result = await applier.retrieve({ anchor_id })

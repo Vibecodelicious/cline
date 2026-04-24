@@ -41,6 +41,13 @@ export class ContextBonsaiPruneHandler implements IToolHandler {
 			setDeletedRange: (r) => {
 				config.taskState.conversationHistoryDeletedRange = r
 			},
+			// Use the existing per-turn API-request counter as the bonsai step.
+			// Each model turn increments `apiRequestCount` exactly once (see
+			// Task.attemptApiRequest), which is the right granularity for the
+			// same-step retrieve guard: a prune and a retrieve inside the SAME
+			// model response share an `apiRequestCount`, whereas a retrieve in
+			// a later turn sees a higher value.
+			getCurrentStep: () => config.taskState.apiRequestCount,
 		})
 
 		const result = await applier.prune({
