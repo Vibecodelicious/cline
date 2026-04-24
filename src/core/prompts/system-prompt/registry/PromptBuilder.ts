@@ -1,5 +1,6 @@
 import { Logger } from "@/shared/services/Logger"
 import type { ClineDefaultTool } from "@/shared/tools"
+import { getBonsaiGuidanceSection } from "../components/bonsai_guidance"
 import { ClineToolSet } from "../registry/ClineToolSet"
 import { type ClineToolSpec, resolveInstruction } from "../spec"
 import { STANDARD_PLACEHOLDERS } from "../templates/placeholders"
@@ -24,7 +25,24 @@ export class PromptBuilder {
 		const componentSections = await this.buildComponents()
 		const placeholderValues = this.preparePlaceholders(componentSections)
 		const prompt = this.templateEngine.resolve(this.variant.baseTemplate, this.context, placeholderValues)
-		return this.postProcess(prompt)
+		const processed = this.postProcess(prompt)
+		return this.appendBonsaiGuidance(processed)
+	}
+
+	/**
+	 * Append Context Bonsai system-level guidance when the variant registers the
+	 * bonsai tools. Done outside the template/componentOrder path so every
+	 * variant (generic + 11 production families) picks it up automatically once
+	 * the tool enums are declared, without edits to 12 per-family templates.
+	 *
+	 * Shared spec §1 "System Guidance" MUST.
+	 */
+	private appendBonsaiGuidance(prompt: string): string {
+		const guidance = getBonsaiGuidanceSection(this.variant)
+		if (!guidance) {
+			return prompt
+		}
+		return `${prompt}\n\n====\n\n${guidance}`
 	}
 
 	private async buildComponents(): Promise<Record<string, string>> {
