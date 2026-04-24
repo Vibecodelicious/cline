@@ -16,6 +16,7 @@ import pTimeout from "p-timeout"
 import { HostProvider } from "@/hosts/host-provider"
 import { ShowMessageType } from "@/shared/proto/host/window"
 import { Logger } from "@/shared/services/Logger"
+import { readArchiveStore } from "../../core/task/ContextBonsaiApplier"
 import { MessageStateHandler } from "../../core/task/message-state"
 import { TaskState } from "../../core/task/TaskState"
 import { ICheckpointManager } from "./types"
@@ -115,7 +116,7 @@ export class TaskCheckpointManager implements ICheckpointManager {
 	 * @param isAttemptCompletionMessage - Whether this checkpoint is for an attempt completion message
 	 * @param completionMessageTs - Optional timestamp of the completion message to update with checkpoint hash
 	 */
-	async saveCheckpoint(isAttemptCompletionMessage: boolean = false, completionMessageTs?: number): Promise<void> {
+	async saveCheckpoint(isAttemptCompletionMessage = false, completionMessageTs?: number): Promise<void> {
 		try {
 			// If checkpoints are disabled or previously encountered a timeout error, return early
 			if (
@@ -241,6 +242,34 @@ export class TaskCheckpointManager implements ICheckpointManager {
 		offset?: number,
 	): Promise<CheckpointRestoreStateUpdate> {
 		try {
+			// Context Bonsai gate: checkpoint restore uses `conversationHistoryIndex`
+			// back-pointers on ClineMessages that address the pre-bonsai canonical
+			// history. Once prune/retrieve has rewritten canonical history, those
+			// indices no longer line up and restoring from them would truncate at
+			// the wrong boundary. For v1 we refuse restore on tasks that have any
+			// live bonsai archive record rather than rebuilding indices.
+			try {
+				const archiveStore = await readArchiveStore(this.task.taskId)
+				if (Object.keys(archiveStore.archives).length > 0) {
+					const errorMessage =
+						"Checkpoint restore is disabled for tasks with active Context Bonsai archives. " +
+						"Retrieve all archives first (using context-bonsai-retrieve), then restore."
+					Logger.error(`[TaskCheckpointManager] ${errorMessage} for task ${this.task.taskId}`)
+					HostProvider.window.showMessage({
+						type: ShowMessageType.ERROR,
+						message: errorMessage,
+					})
+					return { checkpointManagerErrorMessage: errorMessage }
+				}
+			} catch (archiveErr) {
+				// Missing/unreadable archive store is a no-op — treat as "no archives".
+				Logger.warn(
+					`[TaskCheckpointManager] Could not read bonsai archive store (treating as empty): ${
+						(archiveErr as Error).message
+					}`,
+				)
+			}
+
 			const clineMessages = this.services.messageStateHandler.getClineMessages()
 			const messageIndex = clineMessages.findIndex((m) => m.ts === messageTs) - (offset || 0)
 			// Find the last message before messageIndex that has a lastCheckpointHash
