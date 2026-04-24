@@ -66,6 +66,8 @@ export const config = createVariant(ModelFamily.GEMINI_3)
 		ClineDefaultTool.GENERATE_EXPLANATION,
 		ClineDefaultTool.USE_SKILL,
 		ClineDefaultTool.USE_SUBAGENTS,
+		ClineDefaultTool.CONTEXT_BONSAI_PRUNE,
+		ClineDefaultTool.CONTEXT_BONSAI_RETRIEVE,
 	)
 	.placeholders({
 		MODEL_FAMILY: ModelFamily.GEMINI_3,
