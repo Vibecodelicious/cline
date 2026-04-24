@@ -50,6 +50,8 @@ export const config = createVariant(ModelFamily.XS)
 		ClineDefaultTool.ATTEMPT,
 		ClineDefaultTool.PLAN_MODE,
 		ClineDefaultTool.USE_SUBAGENTS,
+		ClineDefaultTool.CONTEXT_BONSAI_PRUNE,
+		ClineDefaultTool.CONTEXT_BONSAI_RETRIEVE,
 	)
 	.placeholders({
 		MODEL_FAMILY: ModelFamily.XS,

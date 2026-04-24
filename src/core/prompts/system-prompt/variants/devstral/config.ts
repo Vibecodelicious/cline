@@ -54,6 +54,8 @@ export const config = createVariant(ModelFamily.DEVSTRAL)
 		ClineDefaultTool.TODO,
 		ClineDefaultTool.USE_SKILL,
 		ClineDefaultTool.USE_SUBAGENTS,
+		ClineDefaultTool.CONTEXT_BONSAI_PRUNE,
+		ClineDefaultTool.CONTEXT_BONSAI_RETRIEVE,
 	)
 	.placeholders({
 		MODEL_FAMILY: "devstral",
