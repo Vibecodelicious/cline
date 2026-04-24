@@ -73,6 +73,7 @@ import {
 } from "@utils/model-utils"
 import { arePathsEqual, getDesktopDir } from "@utils/path"
 import { filterExistingFiles } from "@utils/tabFiltering"
+import { buildGaugeReading, DEFAULT_GAUGE_CADENCE_TURNS } from "cline-context-bonsai"
 import cloneDeep from "clone-deep"
 import fs from "fs/promises"
 import Mutex from "p-mutex"
@@ -2326,6 +2327,49 @@ export class Task {
 		}
 	}
 
+	/**
+	 * Context Bonsai gauge injection.
+	 *
+	 * Shared spec §7 (gauge): when due on the default cadence and token/usage
+	 * data is available, append a system-reminder-wrapped gauge reading to the
+	 * user content so it reaches the model in-band. Fails silent when usage
+	 * numbers aren't available (e.g. first API request with no prior api_req
+	 * message, or parse failures).
+	 *
+	 * apiRequestCount has already been incremented for the current turn, so the
+	 * first gauge fires at turn `DEFAULT_GAUGE_CADENCE_TURNS` (5 by default).
+	 */
+	private injectBonsaiGaugeIfDue(userContent: ClineContent[], previousApiReqIndex: number): void {
+		const turn = this.taskState.apiRequestCount
+		if (turn <= 0 || turn % DEFAULT_GAUGE_CADENCE_TURNS !== 0) {
+			return
+		}
+		if (previousApiReqIndex < 0) {
+			return
+		}
+		const clineMessages = this.messageStateHandler.getClineMessages()
+		const previousRequestText = clineMessages[previousApiReqIndex]?.text
+		if (!previousRequestText) {
+			return
+		}
+		let totalTokens: number
+		try {
+			const { tokensIn, tokensOut, cacheWrites, cacheReads }: ClineApiReqInfo = JSON.parse(previousRequestText)
+			totalTokens = (tokensIn || 0) + (tokensOut || 0) + (cacheWrites || 0) + (cacheReads || 0)
+		} catch {
+			return
+		}
+		const { maxAllowedSize } = getContextWindowInfo(this.api)
+		const reading = buildGaugeReading(totalTokens, maxAllowedSize)
+		if (!reading) {
+			return
+		}
+		userContent.push({
+			type: "text",
+			text: `<system-reminder>\n${reading.text}\n</system-reminder>`,
+		})
+	}
+
 	async recursivelyMakeClineRequests(userContent: ClineContent[], includeFileDetails = false): Promise<boolean> {
 		// Check abort flag at the very start to prevent any execution after cancellation
 		if (this.taskState.abort) {
@@ -2588,6 +2632,12 @@ export class Task {
 				),
 			})
 		}
+
+		// Context Bonsai gauge: inject an in-band context-usage reading on the
+		// default 5-turn cadence so the model can act before the host must
+		// auto-compact. Shared spec §7 MUST. Fail silent when token/context-window
+		// data is unavailable.
+		this.injectBonsaiGaugeIfDue(userContent, previousApiReqIndex)
 
 		// getting verbose details is an expensive operation, it uses globby to top-down build file structure of project which for large projects can take a few seconds
 		// for the best UX we show a placeholder api_req_started message with a loading spinner as this happens
