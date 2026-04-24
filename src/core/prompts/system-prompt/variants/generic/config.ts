@@ -74,6 +74,8 @@ export const config = createVariant(ModelFamily.GENERIC)
 		ClineDefaultTool.GENERATE_EXPLANATION,
 		ClineDefaultTool.USE_SKILL,
 		ClineDefaultTool.USE_SUBAGENTS,
+		ClineDefaultTool.CONTEXT_BONSAI_PRUNE,
+		ClineDefaultTool.CONTEXT_BONSAI_RETRIEVE,
 	)
 	.placeholders({
 		MODEL_FAMILY: "generic",
