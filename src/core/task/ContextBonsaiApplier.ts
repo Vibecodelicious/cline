@@ -353,60 +353,19 @@ export class ContextBonsaiApplier {
 			}
 		}
 
-		// Idempotent-splice guard: if a prior retrieve partially completed (archive
-		// was pruned from the store but history overwrite failed, or vice-versa),
-		// the canonical history may already contain the archived messages starting
-		// at placeholderIdx. Detect this by comparing the first archived message's
-		// text against the message at placeholderIdx. If they match, treat this as
-		// "already retrieved" — clean the store entry and return success without
-		// duplicating the range.
-		const firstArchivedText = record.archivedMessages.length > 0 ? extractMessageText(record.archivedMessages[0]) : ""
-		const placeholderMsgText = extractMessageText(history[placeholderIdx])
-		const alreadyRetrieved =
-			firstArchivedText.length > 0 &&
-			placeholderMsgText === firstArchivedText &&
-			!placeholderMsgText.includes(`[PRUNED: ${record.anchorId} to ${record.rangeEndId}]`)
-
-		if (alreadyRetrieved) {
-			// History already has the content — just clean the store and return.
-			const { [record.anchorId]: _removed, ...remaining } = store.archives
-			const cleanedStore: ArchiveStoreFile<ClineStorageMessage> = {
-				version: 1,
-				nextAnchorOrdinal: store.nextAnchorOrdinal,
-				archives: remaining,
-			}
-			try {
-				await writeArchiveStore(this.deps.taskId, cleanedStore)
-			} catch (err) {
-				return {
-					ok: false,
-					error: { code: "io_error", message: `failed to update archive store: ${(err as Error).message}` },
-				}
-			}
-			return {
-				ok: true,
-				value: {
-					archive: record,
-					restoredRange: {
-						startIndex: placeholderIdx,
-						endIndex: placeholderIdx + record.archivedMessages.length - 1,
-					},
-				},
-			}
-		}
-
+		// Partial-failure recovery (archive store and canonical history out of sync)
+		// is not in v1 scope. If the placeholder is present we splice; if it isn't,
+		// we return anchor_unknown above. See story AC list.
 		const rewritten: ClineStorageMessage[] = [
 			...history.slice(0, placeholderIdx),
 			...record.archivedMessages,
 			...history.slice(placeholderIdx + 1),
 		]
 
-		// Archive write FIRST, then history overwrite — preserves crash posture:
-		// if the history overwrite fails after the store update, a subsequent
-		// retrieve attempt sees "alreadyRetrieved"=false (placeholder still
-		// present) + no archive record, which surfaces anchor_unknown. If the
-		// history overwrite succeeds but the tool result never lands, a retry
-		// hits the idempotent-splice guard above.
+		// Archive write first, then history overwrite: if the history overwrite
+		// fails after the store update, a subsequent retrieve sees anchor_unknown
+		// (store cleaned, placeholder still in history). That surfaces the failure
+		// to the model rather than silently succeeding on a mis-synced state.
 		const { [record.anchorId]: _removed, ...remaining } = store.archives
 		const updatedStore: ArchiveStoreFile<ClineStorageMessage> = {
 			version: 1,
