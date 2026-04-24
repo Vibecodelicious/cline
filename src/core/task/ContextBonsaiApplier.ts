@@ -43,11 +43,8 @@ import fs from "fs/promises"
 import * as path from "path"
 import { fileExistsAtPath } from "@/utils/fs"
 import type { ContextManager } from "../context/context-management/ContextManager"
-import { ensureTaskDirectoryExists } from "../storage/disk"
+import { ensureTaskDirectoryExists, GlobalFileNames } from "../storage/disk"
 import type { MessageStateHandler } from "./message-state"
-
-/** Sidecar file name — co-resides with api_conversation_history.json. */
-export const CONTEXT_BONSAI_ARCHIVES_FILENAME = "context_bonsai_archives.json"
 
 export interface ContextBonsaiDependencies {
 	taskId: string
@@ -102,7 +99,7 @@ export type ApplierResult<T> = { ok: true; value: T } | { ok: false; error: Guar
 
 export async function readArchiveStore(taskId: string): Promise<ArchiveStoreFile<ClineStorageMessage>> {
 	const taskDir = await ensureTaskDirectoryExists(taskId)
-	const filePath = path.join(taskDir, CONTEXT_BONSAI_ARCHIVES_FILENAME)
+	const filePath = path.join(taskDir, GlobalFileNames.contextBonsaiArchives)
 	if (!(await fileExistsAtPath(filePath))) {
 		return emptyArchiveStore<ClineStorageMessage>()
 	}
@@ -120,7 +117,7 @@ export async function readArchiveStore(taskId: string): Promise<ArchiveStoreFile
 
 export async function writeArchiveStore(taskId: string, store: ArchiveStoreFile<ClineStorageMessage>): Promise<void> {
 	const taskDir = await ensureTaskDirectoryExists(taskId)
-	const filePath = path.join(taskDir, CONTEXT_BONSAI_ARCHIVES_FILENAME)
+	const filePath = path.join(taskDir, GlobalFileNames.contextBonsaiArchives)
 	const tmp = `${filePath}.tmp.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.json`
 	await fs.writeFile(tmp, JSON.stringify(store, null, 2), "utf8")
 	await fs.rename(tmp, filePath)
@@ -301,9 +298,12 @@ export class ContextBonsaiApplier {
 
 		// Reset persisted context-history update state so ContextManager doesn't
 		// try to re-apply prior cumulative transformations on top of our new history.
+		// Bonsai is NOT cumulative truncation: the standard truncation-notice path
+		// writes "[Continue assisting the user!]" to index 0 and the truncation
+		// notice to index 1, which would corrupt the rewritten placeholder.
 		try {
 			const taskDir = await ensureTaskDirectoryExists(this.deps.taskId)
-			await this.deps.contextManager.triggerApplyStandardContextTruncationNoticeChange(Date.now(), taskDir, rewritten)
+			await this.deps.contextManager.resetContextHistoryUpdates(taskDir)
 		} catch {
 			// Non-fatal; the authoritative overwrite above already succeeded.
 		}
@@ -353,13 +353,60 @@ export class ContextBonsaiApplier {
 			}
 		}
 
+		// Idempotent-splice guard: if a prior retrieve partially completed (archive
+		// was pruned from the store but history overwrite failed, or vice-versa),
+		// the canonical history may already contain the archived messages starting
+		// at placeholderIdx. Detect this by comparing the first archived message's
+		// text against the message at placeholderIdx. If they match, treat this as
+		// "already retrieved" — clean the store entry and return success without
+		// duplicating the range.
+		const firstArchivedText = record.archivedMessages.length > 0 ? extractMessageText(record.archivedMessages[0]) : ""
+		const placeholderMsgText = extractMessageText(history[placeholderIdx])
+		const alreadyRetrieved =
+			firstArchivedText.length > 0 &&
+			placeholderMsgText === firstArchivedText &&
+			!placeholderMsgText.includes(`[PRUNED: ${record.anchorId} to ${record.rangeEndId}]`)
+
+		if (alreadyRetrieved) {
+			// History already has the content — just clean the store and return.
+			const { [record.anchorId]: _removed, ...remaining } = store.archives
+			const cleanedStore: ArchiveStoreFile<ClineStorageMessage> = {
+				version: 1,
+				nextAnchorOrdinal: store.nextAnchorOrdinal,
+				archives: remaining,
+			}
+			try {
+				await writeArchiveStore(this.deps.taskId, cleanedStore)
+			} catch (err) {
+				return {
+					ok: false,
+					error: { code: "io_error", message: `failed to update archive store: ${(err as Error).message}` },
+				}
+			}
+			return {
+				ok: true,
+				value: {
+					archive: record,
+					restoredRange: {
+						startIndex: placeholderIdx,
+						endIndex: placeholderIdx + record.archivedMessages.length - 1,
+					},
+				},
+			}
+		}
+
 		const rewritten: ClineStorageMessage[] = [
 			...history.slice(0, placeholderIdx),
 			...record.archivedMessages,
 			...history.slice(placeholderIdx + 1),
 		]
 
-		// Remove the archive from the store so retrieved content isn't double-managed.
+		// Archive write FIRST, then history overwrite — preserves crash posture:
+		// if the history overwrite fails after the store update, a subsequent
+		// retrieve attempt sees "alreadyRetrieved"=false (placeholder still
+		// present) + no archive record, which surfaces anchor_unknown. If the
+		// history overwrite succeeds but the tool result never lands, a retry
+		// hits the idempotent-splice guard above.
 		const { [record.anchorId]: _removed, ...remaining } = store.archives
 		const updatedStore: ArchiveStoreFile<ClineStorageMessage> = {
 			version: 1,
@@ -378,9 +425,10 @@ export class ContextBonsaiApplier {
 		await this.deps.messageState.overwriteApiConversationHistory(rewritten)
 		this.deps.setDeletedRange(undefined)
 
+		// See prune() for why we reset — NOT apply — context-history updates here.
 		try {
 			const taskDir = await ensureTaskDirectoryExists(this.deps.taskId)
-			await this.deps.contextManager.triggerApplyStandardContextTruncationNoticeChange(Date.now(), taskDir, rewritten)
+			await this.deps.contextManager.resetContextHistoryUpdates(taskDir)
 		} catch {
 			// Non-fatal.
 		}

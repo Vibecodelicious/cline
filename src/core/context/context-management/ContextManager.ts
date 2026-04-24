@@ -102,6 +102,27 @@ export class ContextManager {
 	}
 
 	/**
+	 * Reset the in-memory context-history update map and overwrite the persisted
+	 * `context_history.json` with an empty list.
+	 *
+	 * Context Bonsai prune/retrieve rewrite the canonical API conversation history
+	 * wholesale, so the prior cumulative-truncation updates (which reference the
+	 * old outer indices and contain the standard truncation notice at index 1)
+	 * no longer apply. Calling the normal `triggerApplyStandardContextTruncationNoticeChange`
+	 * path in that situation would corrupt the rewritten placeholder because it
+	 * writes "[Continue assisting the user!]" to index 0 and the truncation notice
+	 * to index 1 — neither of which makes sense for a post-bonsai history.
+	 */
+	async resetContextHistoryUpdates(taskDirectory: string): Promise<void> {
+		this.contextHistoryUpdates = new Map()
+		try {
+			await fs.writeFile(path.join(taskDirectory, GlobalFileNames.contextHistory), JSON.stringify([]), "utf8")
+		} catch (error) {
+			Logger.error("Failed to reset context history updates:", error)
+		}
+	}
+
+	/**
 	 * get the stored context history updates from disk
 	 */
 	private async getSavedContextHistory(taskDirectory: string): Promise<Map<number, [number, Map<number, ContextUpdate[]>]>> {

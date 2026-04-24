@@ -38,12 +38,12 @@ function makeMessageState(initial: ClineStorageMessage[]) {
 	}
 }
 
-// Minimal ContextManager stub — the applier only calls triggerApplyStandardContextTruncationNoticeChange.
+// Minimal ContextManager stub — the applier only calls resetContextHistoryUpdates.
 function makeContextManager() {
 	const calls: unknown[] = []
 	return {
 		calls,
-		async triggerApplyStandardContextTruncationNoticeChange(..._args: unknown[]) {
+		async resetContextHistoryUpdates(..._args: unknown[]) {
 			calls.push(_args)
 		},
 	}
