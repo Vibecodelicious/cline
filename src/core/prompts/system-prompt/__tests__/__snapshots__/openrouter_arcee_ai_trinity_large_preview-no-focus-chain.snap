@@ -650,3 +650,18 @@ Prefer TypeScript
 Follow global rules
 
 Follow local rules
+
+====
+
+CONTEXT BONSAI
+
+You have two tools for managing long-running context without waiting for the host to auto-compact: `context-bonsai-prune` and `context-bonsai-retrieve`.
+
+- Pruning is non-destructive. Archived ranges are persisted and can be restored verbatim with `context-bonsai-retrieve` using the anchor id returned by the prune call.
+- One prune call archives one contiguous range. Select the range with `from_pattern` and `to_pattern` — short, unambiguous substrings from the first and last messages you want archived.
+- Prefer older, completed, contiguous blocks first: finished tool chatter, resolved sub-tasks, superseded design discussions.
+- Do NOT prune protected content: the system/developer operational rules, the overarching session goal, unresolved task instructions, unmet acceptance criteria, or active validation or fix-loop context.
+- Do NOT cut a range through an incomplete tool-call pair or across an already-pruned range; the tool will reject boundaries that would.
+- `summary` and `index_terms` are what you see in the placeholder after pruning — make both concrete enough that later you (or a reader of the transcript) can decide whether to retrieve.
+- Do not expose your internal ranking of prune candidates before executing the prune. Pick one, execute, move on.
+- You will see a periodic in-band context-usage gauge. When the gauge indicates pressure, act on it rather than waiting for the host to compact the conversation.
