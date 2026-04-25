@@ -33,6 +33,7 @@ import {
 	checkSameStepGuard,
 	emptyArchiveStore,
 	type GuardError,
+	isPruneToolUseInContent,
 	renderPlaceholderText,
 	resolvePattern,
 	stableSerialize,
@@ -235,9 +236,12 @@ export class ContextBonsaiApplier {
 		const inputs = inputsRes.value
 
 		const history = this.deps.messageState.getApiConversationHistory()
-		const fromRes = resolvePattern(history, inputs.from_pattern, extractMessageText, "from_pattern")
+		// Cross-agent spec prune-wrapper filter (cb61f00, MUST): on ambiguity, exclude
+		// prior failed-prune tool_use wrappers so retry patterns don't self-poison.
+		const isPruneWrapper = (m: ClineStorageMessage) => isPruneToolUseInContent(m.content)
+		const fromRes = resolvePattern(history, inputs.from_pattern, extractMessageText, "from_pattern", isPruneWrapper)
 		if (!fromRes.ok) return { ok: false, error: fromRes.error }
-		const toRes = resolvePattern(history, inputs.to_pattern, extractMessageText, "to_pattern")
+		const toRes = resolvePattern(history, inputs.to_pattern, extractMessageText, "to_pattern", isPruneWrapper)
 		if (!toRes.ok) return { ok: false, error: toRes.error }
 
 		// Build archived-index set from existing archives to block overlap.
