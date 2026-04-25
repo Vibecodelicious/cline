@@ -236,6 +236,117 @@ describe("ContextBonsaiApplier", () => {
 		})
 	})
 
+	describe("extractMessageText (tool_use rendering)", () => {
+		it("renders a tool_use block with name and stable-serialized input", () => {
+			const msg: ClineStorageMessage = {
+				role: "assistant",
+				content: [
+					{
+						type: "tool_use",
+						id: "tu_1",
+						name: "read_file",
+						input: { path: "/etc/hosts" },
+					},
+				],
+			}
+			extractMessageText(msg).should.equal('[tool_use:read_file {"path":"/etc/hosts"}]')
+		})
+
+		it("yields identical output for input objects built with reversed key insertion order", () => {
+			const inputA: Record<string, unknown> = {}
+			inputA.path = "/etc/hosts"
+			inputA.options = { recursive: true, ignore: "node_modules" }
+
+			const inputB: Record<string, unknown> = {}
+			inputB.options = { ignore: "node_modules", recursive: true }
+			inputB.path = "/etc/hosts"
+
+			const msgA: ClineStorageMessage = {
+				role: "assistant",
+				content: [{ type: "tool_use", id: "tu_a", name: "read_file", input: inputA }],
+			}
+			const msgB: ClineStorageMessage = {
+				role: "assistant",
+				content: [{ type: "tool_use", id: "tu_b", name: "read_file", input: inputB }],
+			}
+
+			extractMessageText(msgA).should.equal(extractMessageText(msgB))
+		})
+
+		it("renders empty / null / undefined input sensibly", () => {
+			const empty: ClineStorageMessage = {
+				role: "assistant",
+				content: [{ type: "tool_use", id: "tu_e", name: "no_args", input: {} }],
+			}
+			extractMessageText(empty).should.equal("[tool_use:no_args {}]")
+
+			const nullInput: ClineStorageMessage = {
+				role: "assistant",
+				content: [{ type: "tool_use", id: "tu_n", name: "no_args", input: null as unknown as object }],
+			}
+			extractMessageText(nullInput).should.equal("[tool_use:no_args null]")
+
+			// Top-level undefined falls back to 'null' per stableSerialize.
+			const undefInput: ClineStorageMessage = {
+				role: "assistant",
+				content: [{ type: "tool_use", id: "tu_u", name: "no_args", input: undefined as unknown as object }],
+			}
+			extractMessageText(undefInput).should.equal("[tool_use:no_args null]")
+		})
+
+		it("E2E: from_pattern matching a string nested inside tool_use input resolves the boundary", async () => {
+			const taskId = `t-tooluse-${Date.now()}`
+			// The pattern targets a value that lives ONLY inside the tool_use input
+			// (not in any plain-text message), exercising the new corpus inclusion.
+			const history: ClineStorageMessage[] = [
+				text("user", "Kickoff request"),
+				{
+					role: "assistant",
+					content: [
+						{ type: "text", text: "Reading config now." },
+						{
+							type: "tool_use",
+							id: "tu_read_1",
+							name: "read_file",
+							input: { path: "/var/log/secret-only-here.log" },
+						},
+					],
+				},
+				{
+					role: "user",
+					content: [
+						{
+							type: "tool_result",
+							tool_use_id: "tu_read_1",
+							content: "log line one",
+						},
+					],
+				},
+				text("assistant", "Done with the read."),
+				text("user", "Now move on to the next thing"),
+			]
+			const { applier, ms } = buildApplier(taskId, history)
+
+			const res = await applier.prune({
+				from_pattern: "/var/log/secret-only-here.log",
+				to_pattern: "Done with the read",
+				summary: "Inspected log file",
+				index_terms: ["log", "read"],
+			})
+
+			res.ok.should.be.true()
+			if (!res.ok) return
+
+			// Range was assistant(tool_use) -> user(tool_result) -> assistant(done) = 3 msgs.
+			// Pre-prune length 5; post-prune is original[0] + placeholder + original[4] = 3.
+			const next = ms._peek()
+			next.should.have.length(3)
+			extractMessageText(next[0]).should.equal("Kickoff request")
+			extractMessageText(next[1]).should.match(/\[PRUNED: cb-/)
+			extractMessageText(next[2]).should.equal("Now move on to the next thing")
+		})
+	})
+
 	describe("secret prune oracle", () => {
 		it("E2E-07: pruned secret text is removed from active api history", async () => {
 			const taskId = `t7-${Date.now()}`

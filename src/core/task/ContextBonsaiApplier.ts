@@ -35,6 +35,7 @@ import {
 	type GuardError,
 	renderPlaceholderText,
 	resolvePattern,
+	stableSerialize,
 	validatePruneInputs,
 	validatePruneRange,
 	validateRetrieveInputs,
@@ -137,7 +138,8 @@ export function extractMessageText(msg: ClineStorageMessage): string {
 		if ((block as Anthropic.TextBlockParam).type === "text") {
 			parts.push((block as Anthropic.TextBlockParam).text)
 		} else if ((block as Anthropic.ToolUseBlockParam).type === "tool_use") {
-			parts.push(`[tool_use:${(block as Anthropic.ToolUseBlockParam).name}]`)
+			const tu = block as Anthropic.ToolUseBlockParam
+			parts.push(`[tool_use:${tu.name} ${stableSerialize(tu.input)}]`)
 		} else if ((block as Anthropic.ToolResultBlockParam).type === "tool_result") {
 			const rc = (block as Anthropic.ToolResultBlockParam).content
 			if (typeof rc === "string") parts.push(rc)
