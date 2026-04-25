@@ -128,6 +128,22 @@ export async function writeArchiveStore(taskId: string, store: ArchiveStoreFile<
  *  Adapters: Cline's message shape → pure-logic text + tool-boundary flags
  * ------------------------------------------------------------------------- */
 
+/**
+ * Render an `image` ContentBlock as a stable text token for pattern matching.
+ *
+ * The pinned Anthropic SDK only exposes a `base64` image source variant
+ * (`messages.d.ts:120-131`); future SDK versions may add a `url` variant. We
+ * emit the media type plus a `base64` marker so patterns can match on
+ * `image/png` etc. without including the (huge, non-stable) base64 data.
+ */
+function renderImageBlock(block: Anthropic.ImageBlockParam): string {
+	const source = block.source as { type?: string; media_type?: string }
+	if (source && source.type === "base64" && source.media_type) {
+		return `[image:${source.media_type} base64]`
+	}
+	return `[image:image]`
+}
+
 /** Extract a model-visible plain-text representation of a ClineStorageMessage. */
 export function extractMessageText(msg: ClineStorageMessage): string {
 	const content = msg.content
@@ -135,21 +151,38 @@ export function extractMessageText(msg: ClineStorageMessage): string {
 	if (!Array.isArray(content)) return ""
 	const parts: string[] = []
 	for (const block of content) {
-		if ((block as Anthropic.TextBlockParam).type === "text") {
+		const type = (block as { type?: string }).type
+		if (type === "text") {
 			parts.push((block as Anthropic.TextBlockParam).text)
-		} else if ((block as Anthropic.ToolUseBlockParam).type === "tool_use") {
+		} else if (type === "tool_use") {
 			const tu = block as Anthropic.ToolUseBlockParam
 			parts.push(`[tool_use:${tu.name} ${stableSerialize(tu.input)}]`)
-		} else if ((block as Anthropic.ToolResultBlockParam).type === "tool_result") {
+		} else if (type === "tool_result") {
 			const rc = (block as Anthropic.ToolResultBlockParam).content
 			if (typeof rc === "string") parts.push(rc)
 			else if (Array.isArray(rc)) {
 				for (const rb of rc) {
-					if ((rb as Anthropic.TextBlockParam).type === "text") {
+					const rbType = (rb as { type?: string }).type
+					if (rbType === "text") {
 						parts.push((rb as Anthropic.TextBlockParam).text)
+					} else if (rbType === "image") {
+						parts.push(renderImageBlock(rb as Anthropic.ImageBlockParam))
 					}
 				}
 			}
+		} else if (type === "image") {
+			parts.push(renderImageBlock(block as Anthropic.ImageBlockParam))
+		} else if (type === "thinking") {
+			parts.push((block as Anthropic.ThinkingBlockParam).thinking)
+		} else if (type === "redacted_thinking") {
+			parts.push(`[redacted_thinking]`)
+		} else if (type === "document") {
+			const doc = block as Anthropic.DocumentBlockParam
+			parts.push(`[document:${doc.title ?? "untitled"}]`)
+		} else {
+			// Forward-compat: never silently drop unknown block types so future
+			// SDK additions remain matchable until explicit support is added.
+			parts.push(`[block:${(block as { type?: string }).type ?? "unknown"}]`)
 		}
 	}
 	return parts.join("\n")
