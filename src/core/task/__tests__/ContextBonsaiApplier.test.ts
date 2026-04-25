@@ -1,3 +1,4 @@
+import type { Anthropic } from "@anthropic-ai/sdk"
 import type { ClineStorageMessage } from "@shared/messages/content"
 import { after, afterEach, before, beforeEach, describe, it } from "mocha"
 import "should"
@@ -292,6 +293,230 @@ describe("ContextBonsaiApplier", () => {
 				content: [{ type: "tool_use", id: "tu_u", name: "no_args", input: undefined as unknown as object }],
 			}
 			extractMessageText(undefInput).should.equal("[tool_use:no_args null]")
+		})
+
+		it("renders an image block inside tool_result.content with a stable token", () => {
+			// Browser-tool / MCP shape: tool_result whose content array carries text + image.
+			const msg: ClineStorageMessage = {
+				role: "user",
+				content: [
+					{
+						type: "tool_result",
+						tool_use_id: "tu_browser_1",
+						content: [
+							{ type: "text", text: "Browser navigation complete." },
+							{
+								type: "image",
+								source: {
+									type: "base64",
+									media_type: "image/png",
+									data: "iVBORw0KGgo-fake-screenshot-bytes",
+								},
+							},
+						],
+					},
+				],
+			}
+			const out = extractMessageText(msg)
+			out.should.containEql("Browser navigation complete.")
+			out.should.containEql("[image:image/png base64]")
+			// The huge base64 payload must NOT appear in the searchable corpus.
+			out.should.not.match(/iVBORw0KGgo-fake-screenshot-bytes/)
+		})
+
+		it("renders a top-level image block with a stable token", () => {
+			const msg: ClineStorageMessage = {
+				role: "user",
+				content: [
+					{
+						type: "image",
+						source: {
+							type: "base64",
+							media_type: "image/jpeg",
+							data: "topleveljpegdata",
+						},
+					},
+				],
+			}
+			extractMessageText(msg).should.equal("[image:image/jpeg base64]")
+		})
+
+		it("contributes thinking-block text to the search corpus", () => {
+			const msg: ClineStorageMessage = {
+				role: "assistant",
+				content: [
+					{
+						type: "thinking",
+						signature: "sig-abc",
+						thinking: "I should examine the auth flow before answering.",
+					} as Anthropic.ThinkingBlockParam,
+				],
+			}
+			extractMessageText(msg).should.equal("I should examine the auth flow before answering.")
+		})
+
+		it("emits a stable token for redacted_thinking blocks", () => {
+			const msg: ClineStorageMessage = {
+				role: "assistant",
+				content: [
+					{
+						type: "redacted_thinking",
+						data: "opaque-base64-payload-not-for-matching",
+					} as Anthropic.RedactedThinkingBlockParam,
+				],
+			}
+			extractMessageText(msg).should.equal("[redacted_thinking]")
+		})
+
+		it("renders a top-level document block with its title", () => {
+			const titled: ClineStorageMessage = {
+				role: "user",
+				content: [
+					{
+						type: "document",
+						title: "Q3 Architecture Brief",
+						source: {
+							type: "text",
+							media_type: "text/plain",
+							data: "doc body",
+						},
+					} as unknown as Anthropic.DocumentBlockParam,
+				],
+			}
+			extractMessageText(titled).should.equal("[document:Q3 Architecture Brief]")
+
+			const untitled: ClineStorageMessage = {
+				role: "user",
+				content: [
+					{
+						type: "document",
+						source: {
+							type: "text",
+							media_type: "text/plain",
+							data: "doc body",
+						},
+					} as unknown as Anthropic.DocumentBlockParam,
+				],
+			}
+			extractMessageText(untitled).should.equal("[document:untitled]")
+		})
+
+		it("forward-compat: unknown future block types render as [block:<type>] rather than empty", () => {
+			const msg: ClineStorageMessage = {
+				role: "assistant",
+				content: [{ type: "future_block_type", x: 1 } as unknown as Anthropic.ContentBlockParam],
+			}
+			extractMessageText(msg).should.equal("[block:future_block_type]")
+
+			// Truly typeless blocks fall through to "unknown" rather than empty.
+			const typeless: ClineStorageMessage = {
+				role: "assistant",
+				content: [{ x: 1 } as unknown as Anthropic.ContentBlockParam],
+			}
+			extractMessageText(typeless).should.equal("[block:unknown]")
+		})
+
+		it("E2E: to_pattern matching an image media_type inside tool_result resolves the boundary", async () => {
+			const taskId = `t-image-${Date.now()}`
+			// The to_pattern targets an image media_type that lives ONLY inside a
+			// tool_result.content image block — exercising the new image-rendering branch.
+			// The tool_result is the trailing user message in the range, which is a
+			// legal range-end (the prior assistant tool_use's pair is resolved by it).
+			const history: ClineStorageMessage[] = [
+				text("user", "Take a screenshot of the homepage"),
+				{
+					role: "assistant",
+					content: [
+						{ type: "text", text: "Capturing the page now." },
+						{
+							type: "tool_use",
+							id: "tu_browser_2",
+							name: "browser_action",
+							input: { action: "screenshot" },
+						},
+					],
+				},
+				{
+					role: "user",
+					content: [
+						{
+							type: "tool_result",
+							tool_use_id: "tu_browser_2",
+							content: [
+								{ type: "text", text: "Screenshot captured." },
+								{
+									type: "image",
+									source: {
+										type: "base64",
+										media_type: "image/png",
+										data: "iVBORw0KGgo-fake-screenshot-bytes",
+									},
+								},
+							],
+						},
+					],
+				},
+				text("assistant", "Done with screenshot."),
+				text("user", "Now check the console logs"),
+			]
+			const { applier, ms } = buildApplier(taskId, history)
+
+			const res = await applier.prune({
+				from_pattern: "Take a screenshot of the homepage",
+				to_pattern: "image/png",
+				summary: "Captured homepage screenshot",
+				index_terms: ["screenshot", "browser"],
+			})
+
+			res.ok.should.be.true()
+			if (!res.ok) return
+
+			const next = ms._peek()
+			// from_pattern resolves to user msg at idx 0, to_pattern matches the
+			// rendered "[image:image/png base64]" token in the user(tool_result) at idx 2.
+			// Pre-prune length 5; post-prune is placeholder + original[3..4] = 3.
+			next.should.have.length(3)
+			extractMessageText(next[0]).should.match(/\[PRUNED: cb-/)
+			extractMessageText(next[1]).should.equal("Done with screenshot.")
+		})
+
+		it("E2E: from_pattern matching top-level thinking text resolves the boundary", async () => {
+			const taskId = `t-thinking-${Date.now()}`
+			const REASONING = "considering the oauth redirect chain in detail"
+			const history: ClineStorageMessage[] = [
+				text("user", "Help me with the auth flow"),
+				{
+					role: "assistant",
+					content: [
+						{
+							type: "thinking",
+							signature: "sig-xyz",
+							thinking: `Step 1: ${REASONING}.`,
+						} as Anthropic.ThinkingBlockParam,
+						{ type: "text", text: "Let me look at the redirect setup." },
+					],
+				},
+				text("user", "Sounds good"),
+				text("assistant", "Auth flow understood."),
+				text("user", "Move on to billing"),
+			]
+			const { applier, ms } = buildApplier(taskId, history)
+
+			const res = await applier.prune({
+				from_pattern: REASONING,
+				to_pattern: "Auth flow understood",
+				summary: "Reasoned through the auth redirect chain",
+				index_terms: ["auth", "thinking"],
+			})
+
+			res.ok.should.be.true()
+			if (!res.ok) return
+
+			const next = ms._peek()
+			// from_pattern resolves to assistant(thinking) at idx 1, to_pattern at idx 3.
+			// Pre-prune length 5; post-prune is original[0] + placeholder + original[4] = 3.
+			next.should.have.length(3)
+			extractMessageText(next[1]).should.match(/\[PRUNED: cb-/)
 		})
 
 		it("E2E: from_pattern matching a string nested inside tool_use input resolves the boundary", async () => {
